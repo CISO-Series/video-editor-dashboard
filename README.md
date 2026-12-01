@@ -21,7 +21,7 @@ Joe's dashboard for premium videos. It lists every upcoming **Premium** episode 
 1. The browser uploads the files directly to ClickUp (Apps Script can't carry files that large).
    - **Small files (15 MB or less)**, like the thumbnail, go straight into their custom field. If that fails, they use the big-file route below.
    - **Big files (over 15 MB)**, which covers every premium-video zip, are uploaded as a regular task attachment first. ClickUp's direct-to-field upload fails above roughly 15–20 MB. The server then places that attachment into the field. If placing it fails, the zip still stays on the task, so it isn't lost.
-   - **Over 1 GB** is ClickUp's own per-file limit, so the dashboard refuses those up front and asks for a smaller export.
+   - **Over 1 GB:** the dashboard won't upload it. It shows a flag telling Joe to upload the file directly in ClickUp, into the right custom field, with a link to the task.
 2. The server sets **Video - Status** to **In Review** only once the finished file is actually in **Video - Finished File**.
 3. It posts a comment with Joe's note and the outcome of each file, including ClickUp's error text if anything failed.
 4. If any step fails, Joe gets step-by-step instructions for adding the files to the right custom fields by hand.

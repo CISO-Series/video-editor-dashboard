@@ -118,6 +118,8 @@
   .drop { border: 2px dashed var(--border); border-radius: 10px; padding: 14px; text-align: center; margin-top: 10px; position: relative; background: var(--surface-2); }
   .drop.over { border-color: var(--accent); background: var(--accent-soft); }
   .drop.has { border-style: solid; border-color: var(--ready); background: var(--ready-soft); }
+  .too-big { margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: var(--soon-soft); color: var(--text);
+    border-left: 4px solid var(--soon); font-size: 13px; }
   .drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
   .drop .t { font-weight: 600; } .drop .h { font-size: 12.5px; color: var(--muted); }
   .field-tag { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
@@ -335,11 +337,13 @@ function openEpisode(id) {
         <h3>Turn it in</h3>
         ${already}
         <div class="drop" id="drop-finished"><input type="file" accept=".zip,application/zip" data-slot="finished">
-          <div class="t">Drop the finished .zip here</div><div class="h">Goes to <span class="field-tag">${FIELD.finished}</span></div>
+          <div class="t">Drop the finished .zip here</div><div class="h">Goes to <span class="field-tag">${FIELD.finished}</span> · 1 GB max</div>
           <div class="bar"><i></i></div></div>
+        <div class="too-big" id="toobig-finished" hidden></div>
         <div class="drop" id="drop-thumb"><input type="file" accept=".png,.jpg,.jpeg,.webp,.gif" data-slot="thumb">
           <div class="t">Drop the thumbnail image here</div><div class="h">Goes to <span class="field-tag">${FIELD.thumb}</span></div>
           <div class="bar"><i></i></div></div>
+        <div class="too-big" id="toobig-thumb" hidden></div>
         <textarea id="note" placeholder="Anything we should know? (optional) — posted as a comment on the episode task, so it shows up in the ClickUp activity feed."></textarea>
         <div class="send-row">
           <div class="h">Sending uploads the files, sets <span class="field-tag">${FIELD.status}</span> to <b>In Review</b>, and posts a comment on the task.</div>
@@ -379,9 +383,20 @@ function setFile(el, slot, file) {
   if (!file) return;
   if (slot === 'finished' && !/\.zip$/i.test(file.name)) return alert('The finished file should be the .zip with the video and thumbnail.');
   if (slot === 'thumb' && !file.type.startsWith('image/')) return alert('The thumbnail should be an image file.');
+  const flag = document.getElementById('toobig-' + slot);
   if (file.size > CLICKUP_MAX_BYTES) {
-    return alert(`${file.name} is ${(file.size / 1073741824).toFixed(2)} GB. ClickUp only accepts files up to 1 GB, so this upload would fail.\n\nPlease export a smaller version (under 1 GB) and drop that in instead, or let Josh know and send the file another way.`);
+    picked[slot] = null;
+    el.classList.remove('has');
+    el.querySelector('.t').textContent = slot === 'finished' ? 'Drop the finished .zip here' : 'Drop the thumbnail image here';
+    const fieldName = slot === 'finished' ? FIELD.finished : FIELD.thumb;
+    flag.innerHTML = `<b>⚠️ ${esc(file.name)} is too large for this dashboard</b> (${(file.size / 1073741824).toFixed(2)} GB; the limit here is 1 GB).
+      Please upload it directly in ClickUp instead: open <a href="${current.url}" target="_blank">${esc(current.name)} ↗</a>
+      and drop it into the <span class="field-tag">${fieldName}</span> custom field. You can still use this page to send the thumbnail and a note.`;
+    flag.hidden = false;
+    updateSend();
+    return;
   }
+  flag.hidden = true;
   picked[slot] = file;
   el.classList.add('has');
   el.querySelector('.t').textContent = `✓ ${file.name} (${(file.size / 1048576).toFixed(1)} MB)`;
