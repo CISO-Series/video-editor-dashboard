@@ -211,9 +211,15 @@ function getUploadConfig(email) {
 }
 
 /**
- * Called after the browser has uploaded files. Puts them into the custom
- * fields, flips Video - Status to In Review and posts Joe's note as a comment.
+ * Called after the browser has uploaded files. Puts them into the custom fields,
+ * flips Video - Status to In Review only once the finished file is in its field,
+ * and posts a comment with Joe's note plus anything that went wrong.
  * Returns per-step results so the UI can show exactly what still needs doing by hand.
+ *
+ * payload: finishedAttachmentId/finishedVia/finishedError, thumbnailAttachmentId/
+ * thumbnailVia/thumbnailError, finishedName, thumbnailName, note.
+ * "Via" is 'field' (uploaded straight to the custom field) or 'task' (big files:
+ * uploaded as a regular task attachment first, then placed in the field).
  */
 function finalizeDelivery(email, taskId, payload) {
   assertAllowed_(email);
@@ -224,14 +230,31 @@ function finalizeDelivery(email, taskId, payload) {
   if (payload.thumbnailAttachmentId) {
     results.thumbnail = tryStep_(() => setAttachmentField_(taskId, CFG.F.THUMBNAIL, payload.thumbnailAttachmentId));
   }
-  if (payload.finishedAttachmentId || payload.thumbnailAttachmentId) {
+  if (results.finished && results.finished.ok) {
     results.status = tryStep_(() => clickup_('post', '/api/v2/task/' + taskId + '/field/' + CFG.F.VIDEO_STATUS,
       { value: CFG.F.VIDEO_STATUS_IN_REVIEW }));
   }
+
   const lines = ['🎬 From the Video Editor Dashboard'];
-  const failedTag = r => (!r || !r.ok ? ' (upload FAILED — Joe will add it to the field by hand)' : '');
-  if (payload.finishedName) lines.push('Finished file: ' + payload.finishedName + failedTag(results.finished));
-  if (payload.thumbnailName) lines.push('Thumbnail: ' + payload.thumbnailName + failedTag(results.thumbnail));
+  const fileLine = (label, name, id, via, uploadErr, r, fieldName) => {
+    if (!name) return;
+    if (r && r.ok) { lines.push(label + ': ' + name + ' ✓ (in ' + fieldName + ')'); return; }
+    if (id && via === 'task') {
+      lines.push(label + ': ' + name + ' ⚠️ uploaded to this task\'s Attachments, but could NOT be placed in ' +
+        fieldName + '. Needs to be added to that field. Error: ' + ((r && r.error) || 'unknown'));
+    } else if (id) {
+      lines.push(label + ': ' + name + ' ⚠️ uploaded but could NOT be placed in ' + fieldName + '. Error: ' + ((r && r.error) || 'unknown'));
+    } else {
+      lines.push(label + ': ' + name + ' ❌ upload FAILED, not saved anywhere. Needs to be uploaded again. Error: ' + (uploadErr || 'unknown'));
+    }
+  };
+  fileLine('Finished file', payload.finishedName, payload.finishedAttachmentId, payload.finishedVia, payload.finishedError, results.finished, 'Video - Finished File');
+  fileLine('Thumbnail', payload.thumbnailName, payload.thumbnailAttachmentId, payload.thumbnailVia, payload.thumbnailError, results.thumbnail, 'Thumbnail');
+  if (payload.finishedName && !(results.status && results.status.ok)) {
+    lines.push('Video - Status was NOT changed, because the finished file isn\'t in its field yet.');
+  } else if (results.status && results.status.ok) {
+    lines.push('Video - Status set to In Review.');
+  }
   if (payload.note) lines.push('', payload.note);
   if (lines.length > 1) {
     results.comment = tryStep_(() => clickup_('post', '/api/v2/task/' + taskId + '/comment', { comment_text: lines.join('\n'), notify_all: true }));
@@ -298,4 +321,34 @@ function token_() {
 
 function actingAs_() {
   return PropertiesService.getScriptProperties().getProperty('JOE_CLICKUP_TOKEN') ? 'joe' : 'josh';
+}
+
+/* ------------------------------------------------------- upload test (editor) */
+
+// Run once from the editor to test both upload paths against real ClickUp with a
+// 40 MB dummy zip, on a throwaway task. Safe to delete after the test passes.
+const UPLOAD_TEST_TASK_ID = '1gaakyhjfah';
+
+function testUploadPaths() {
+  const tok = token_();
+  const mk = name => Utilities.newBlob('x'.repeat(40 * 1024 * 1024), 'application/zip', name);
+  const post = (url, blob) => {
+    const res = UrlFetchApp.fetch(url, { method: 'post', headers: { Authorization: tok }, payload: { attachment: blob }, muteHttpExceptions: true });
+    return { code: res.getResponseCode(), body: res.getContentText() };
+  };
+
+  Logger.log('Acting as: ' + actingAs_());
+  const t0 = Date.now();
+  const v2 = post('https://api.clickup.com/api/v2/task/' + UPLOAD_TEST_TASK_ID + '/attachment', mk('big-file-path-test.zip'));
+  Logger.log('1) 40 MB as task attachment: HTTP ' + v2.code + ' in ' + ((Date.now() - t0) / 1000).toFixed(1) + 's. ' + v2.body.slice(0, 300));
+  if (v2.code < 300) {
+    const id = JSON.parse(v2.body).id;
+    Logger.log('   attachment id: ' + id);
+    try { setAttachmentField_(UPLOAD_TEST_TASK_ID, CFG.F.FINISHED_FILE, id); Logger.log('2) Placed into Video - Finished File: OK'); }
+    catch (e) { Logger.log('2) Placed into Video - Finished File: FAILED ' + e.message); }
+  }
+
+  const t1 = Date.now();
+  const v3 = post('https://api.clickup.com/api/v3/workspaces/' + CFG.WORKSPACE_ID + '/custom_fields/' + CFG.F.FINISHED_FILE + '/attachments', mk('field-path-test.zip'));
+  Logger.log('3) 40 MB straight to custom field (old path): HTTP ' + v3.code + ' in ' + ((Date.now() - t1) / 1000).toFixed(1) + 's. ' + v3.body.slice(0, 300));
 }

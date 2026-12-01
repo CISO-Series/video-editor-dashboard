@@ -179,11 +179,32 @@ function api(fn, ...args) {
 
 const CLICKUP_API = ['https:', '', 'api.clickup.com'].join('/');
 
-function uploadFile(cfg, fieldId, file, onProgress) {
+const BIG_FILE_BYTES = 15 * 1024 * 1024;
+const CLICKUP_MAX_BYTES = 1024 * 1024 * 1024;
+
+function fieldUploadUrl(cfg, fieldId) {
+  return CLICKUP_API + `/api/v3/workspaces/${cfg.workspaceId}/custom_fields/${fieldId}/attachments`;
+}
+function taskUploadUrl(taskId) {
+  return CLICKUP_API + `/api/v2/task/${taskId}/attachment`;
+}
+
+async function uploadForField(cfg, taskId, fieldId, file, onProgress) {
+  const errors = [];
+  if (file.size <= BIG_FILE_BYTES) {
+    try { return { id: await uploadFile(cfg, fieldUploadUrl(cfg, fieldId), file, onProgress), via: 'field' }; }
+    catch (e) { errors.push('custom-field upload: ' + e.message); onProgress(0); }
+  }
+  try { return { id: await uploadFile(cfg, taskUploadUrl(taskId), file, onProgress), via: 'task' }; }
+  catch (e) { errors.push('task upload: ' + e.message); }
+  throw new Error(errors.join(' | '));
+}
+
+function uploadFile(cfg, url, file, onProgress) {
   if (window.PREVIEW) return window.PREVIEW.upload(file, onProgress);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', CLICKUP_API + `/api/v3/workspaces/${cfg.workspaceId}/custom_fields/${fieldId}/attachments`);
+    xhr.open('POST', url);
     xhr.setRequestHeader('Authorization', cfg.token);
     xhr.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
@@ -358,6 +379,9 @@ function setFile(el, slot, file) {
   if (!file) return;
   if (slot === 'finished' && !/\.zip$/i.test(file.name)) return alert('The finished file should be the .zip with the video and thumbnail.');
   if (slot === 'thumb' && !file.type.startsWith('image/')) return alert('The thumbnail should be an image file.');
+  if (file.size > CLICKUP_MAX_BYTES) {
+    return alert(`${file.name} is ${(file.size / 1073741824).toFixed(2)} GB. ClickUp only accepts files up to 1 GB, so this upload would fail.\n\nPlease export a smaller version (under 1 GB) and drop that in instead, or let Josh know and send the file another way.`);
+  }
   picked[slot] = file;
   el.classList.add('has');
   el.querySelector('.t').textContent = `✓ ${file.name} (${(file.size / 1048576).toFixed(1)} MB)`;
@@ -376,19 +400,25 @@ async function send() {
   const payload = { note, finishedName: picked.finished && picked.finished.name, thumbnailName: picked.thumb && picked.thumb.name };
   try {
     const cfg = (picked.finished || picked.thumb) ? await api('getUploadConfig') : null;
-    for (const [slot, fieldKey, idKey, dropId, label] of [
-      ['finished', 'finished', 'finishedAttachmentId', 'drop-finished', FIELD.finished],
-      ['thumb', 'thumbnail', 'thumbnailAttachmentId', 'drop-thumb', FIELD.thumb]]) {
+    for (const [slot, fieldKey, key, dropId, label] of [
+      ['finished', 'finished', 'finished', 'drop-finished', FIELD.finished],
+      ['thumb', 'thumbnail', 'thumbnail', 'drop-thumb', FIELD.thumb]]) {
       if (!picked[slot]) continue;
       const bar = document.querySelector(`#${dropId} .bar`); bar.style.display = 'block';
       try {
-        payload[idKey] = await uploadFile(cfg, cfg.fields[fieldKey], picked[slot], p => bar.firstElementChild.style.width = (p * 100).toFixed(0) + '%');
-      } catch (e) { failed.push({ label, file: picked[slot].name, error: e.message }); bar.style.display = 'none'; }
+        const up = await uploadForField(cfg, ep.id, cfg.fields[fieldKey], picked[slot], p => bar.firstElementChild.style.width = (p * 100).toFixed(0) + '%');
+        payload[key + 'AttachmentId'] = up.id;
+        payload[key + 'Via'] = up.via;
+      } catch (e) {
+        payload[key + 'Error'] = e.message;
+        failed.push({ label, file: picked[slot].name, error: e.message, onTask: false });
+        bar.style.display = 'none';
+      }
     }
     const res = await api('finalizeDelivery', ep.id, payload);
-    if (res.finished && !res.finished.ok) failed.push({ label: FIELD.finished, file: payload.finishedName, error: res.finished.error });
-    if (res.thumbnail && !res.thumbnail.ok) failed.push({ label: FIELD.thumb, file: payload.thumbnailName, error: res.thumbnail.error });
-    const statusFailed = (res.status && !res.status.ok) || (failed.length > 0 && !res.status);
+    if (res.finished && !res.finished.ok) failed.push({ label: FIELD.finished, file: payload.finishedName, error: res.finished.error, onTask: payload.finishedVia === 'task' });
+    if (res.thumbnail && !res.thumbnail.ok) failed.push({ label: FIELD.thumb, file: payload.thumbnailName, error: res.thumbnail.error, onTask: payload.thumbnailVia === 'task' });
+    const statusFailed = !!picked.finished && !(res.status && res.status.ok);
     const commentFailed = res.comment && !res.comment.ok;
 
     if (!failed.length && !statusFailed && !commentFailed) {
@@ -407,12 +437,14 @@ async function send() {
 }
 
 function fallbackHtml(ep, failed, statusFailed, noteFailed, topError) {
-  const steps = failed.map(f => `<li>Drop <b>${esc(f.file)}</b> into the <span class="field-tag">${f.label}</span> custom field.</li>`);
-  if (statusFailed) steps.push(`<li>Set <span class="field-tag">${FIELD.status}</span> to <b>In Review</b>.</li>`);
+  const steps = failed.map(f => `<li>Drop <b>${esc(f.file)}</b> into the <span class="field-tag">${f.label}</span> custom field.${f.onTask ? ' (A backup copy did reach the task\'s Attachments, so nothing is lost.)' : ''}</li>`);
+  if (statusFailed) steps.push(`<li>Then set <span class="field-tag">${FIELD.status}</span> to <b>In Review</b>. The dashboard only does this once the finished file is in its field.</li>`);
   if (noteFailed) steps.push(`<li>Paste your note as a comment on the task.</li>`);
+  const errs = failed.filter(f => f.error).map(f => `${esc(f.label)}: ${esc(f.error)}`);
+  if (topError) errs.push(esc(topError));
   return `<div class="result bad"><b>Some of this didn't go through.</b> Please finish it in ClickUp:
     <ol><li>Open <a href="${ep.url}" target="_blank">${esc(ep.name)} ↗</a> (the episode task, not the Premium Video task).</li>${steps.join('')}</ol>
-    <div class="src" style="margin-top:8px">Use the custom fields only — not the description, comments, or the general Attachments section.${topError ? ' Error: ' + esc(topError) : ''}</div></div>`;
+    <div class="src" style="margin-top:8px">Use the custom fields only, not the description or comments.${errs.length ? '<br>Details: ' + errs.join('<br>') : ''}</div></div>`;
 }
 
 function renderBanners() {

@@ -61,7 +61,7 @@
         const r = {};
         if (p.finishedAttachmentId) r.finished = { ok: true };
         if (p.thumbnailAttachmentId) r.thumbnail = { ok: true };
-        if (p.finishedAttachmentId || p.thumbnailAttachmentId) r.status = { ok: true };
+        if (p.finishedAttachmentId) r.status = { ok: true };
         if (p.note || p.finishedName || p.thumbnailName) r.comment = { ok: true };
         return r;
       }
